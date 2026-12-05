@@ -445,17 +445,19 @@ def file_matches(project, fname, rx):
 
 
 def test_reads(project, test, rx):
-    """test_data: whether a test holds the regex, or reads a file under its folder that holds it. The test names that
+    """test_data: whether a test holds the regex, or reads a file of the project that holds it. The test names that
     file by a path from its own folder, as it names "../sample-order.json" of the project (r28n-5, -6 and -7
     test-citrus-orders s3 put the empty order in test/empty-lines-order.json and sent it with resource: file:
-    "../test/empty-lines-order.json"; the test passed)."""
+    "../test/empty-lines-order.json"; the test passed). Any folder of the project: q4fn-1..4 test-citrus-orders s2
+    put the expected error body in ../expected-error-response.json and checked the response with it (the test
+    passed, and the step was failed for the text not being in the test file)."""
     path = os.path.join(project, test)
     text = read(path) or ""
     if re.search(rx, text):
         return True
     home = os.path.dirname(path)
     named = {os.path.normpath(os.path.join(home, w)) for w in re.findall(r"[^\s\"'(),]+", text)}
-    for root, dirs, files in os.walk(home):
+    for root, dirs, files in os.walk(project):
         for f in files:
             p = os.path.normpath(os.path.join(root, f))
             if p != os.path.normpath(path) and p in named and re.search(rx, read(p) or ""):

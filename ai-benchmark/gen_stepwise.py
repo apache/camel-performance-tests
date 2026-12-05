@@ -1676,7 +1676,10 @@ EXAMPLES.append({
          "check": {"test_run": CO_TEST, "files": {CO_TEST: "logMessage:\\s*[\"']?Order ORD-1001 accepted for C-482 with 2 line\\(s\\)"}},
          "reference": {CO_TEST: CO_T1}},
         {"request": "Add an HTTP case to the test: an order without a customer gets the answer 400 with {\"error\": \"an order needs a customer\"}.",
-         "check": {"test_run": CO_TEST, "files": {CO_TEST: "(?s)(?=.*\\b400\\b)(?=.*an order needs a customer)"}},
+         # the expected error may be in the test or in a file that the test reads (q4fn-1..4 wrote it to
+         # ../expected-error-response.json and checked the response with resource: file:; the test passed)
+         "check": {"test_run": CO_TEST, "files": {CO_TEST: "\\b400\\b"},
+                   "test_data": {CO_TEST: "an order needs a customer"}},
          "reference": {CO_TEST: CO_T2}},
         {"request": "An order with no lines is accepted today (201), which is a bug. Work test first: add a case to the test where an order whose lines are empty gets the answer 400 with {\"error\": \"an order needs at least one line\"}, then fix the route so that the test passes.",
          # the empty order may be in the test or in a file under test/ that the test reads, as the test of step 1 reads
