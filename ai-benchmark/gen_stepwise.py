@@ -1309,7 +1309,10 @@ EXAMPLES.append({
          "reference": {ST: st_s1, "application.properties": ST_PROPS}},
         {"request": "Parse each batch as CSV with a header line, one map per invoice. Keep the number of invoices in a variable count and the sum of the amount column in a variable total (a Groovy expression can sum it), and log \"Batch ${file:name}: ${variable.count} invoices, total ${variable.total} EUR\". The batch invoices-2026-11-01.csv has an amount that is not a number, so it fails: move a batch that fails to the folder failed on the server.",
          # the broken batch fails once per reload until it is moved away: its error is expected
-         "check": {"log_regex": ST_BATCHES, "server_files": {"**/failed/invoices-2026-11-01.csv": "INV-3006"}, "errors_ok": True},
+         # the batch as it was in the file, not only its invoice id: an upload of Java's text of the parsed rows
+         # ([{invoiceId=INV-3006, ...}]) passed q4g round 4 (Dec 2026); moveFailed moves the file as it is
+         "check": {"log_regex": ST_BATCHES, "server_files": {"**/failed/invoices-2026-11-01.csv": "INV-3006,ORD-1006,n/a,EUR"},
+                   "errors_ok": True},
          "reference": {ST: st_s2}},
         {"request": "Upload a receipt for each batch to the folder receipts on the server: a file named like the batch, but ending in .txt instead of .csv, with the text \"Received ${variable.count} invoices, total ${variable.total} EUR\".",
          "check": {"server_files": {"**/receipts/invoices-2026-10-30.txt": "Received 2 invoices, total 77\\.90? EUR",
@@ -1317,7 +1320,8 @@ EXAMPLES.append({
          "reference": {ST: st_s3}},
         {"request": "Stop leaving the processed batches on the server: move each batch to a folder done once it is processed, while a batch that fails still goes to failed.",
          # a log check would fail a model that wrote twice: the second reload finds no batches left to log
-         "check": {"server_files": {"**/done/invoices-2026-10-30.csv": "INV-3001", "**/done/invoices-2026-10-31.csv": "INV-3003"},
+         "check": {"server_files": {"**/done/invoices-2026-10-30.csv": "INV-3001,ORD-1001,49\\.40,EUR",
+                                    "**/done/invoices-2026-10-31.csv": "INV-3003,ORD-1003,53\\.45,EUR"},
                    "server_not_files": ["invoices/invoices-2026-10-30.csv", "invoices/invoices-2026-10-31.csv"]},
          "reference": {ST: st_s4}},
     ]})
