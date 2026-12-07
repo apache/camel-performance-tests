@@ -1197,11 +1197,15 @@ def main():
                 props_after = read(os.path.join(project, cfg.get("props_file", "application.properties")))
             res.update({"step": sid, "request": step["request"], "tool_calls": calls, "writes": writes, "refused_writes": refused,
                         "seconds": round(time.time() - t0, 1), "tokens": tokens, "answer": answer[:400]})
+            # a step passes when the model's last version is right (ok_lastwrite): the errors of the attempts it fixed
+            # in the step do not count, as a person steers a model to the right version (Claus, Dec 7 2026). ok stays the
+            # strict score: no error on the way
+            res["passed"] = bool(res.get("ok_lastwrite", res["ok"]))
             results.append(res)
             with open(os.path.join(OUT, f"step{sid}.after.yaml"), "w") as f:
                 f.write(route_after)
             probes = "".join("P" if pr["ok"] else "F" for pr in res.get("probes") or [])
-            print(f"step{sid}: ok={res['ok']} file={res['file_ok']} props={res['props_ok']} log={res['log_ok']} errors={res['errors']} "
+            print(f"step{sid}: ok={res['ok']} passed={res['passed']} file={res['file_ok']} props={res['props_ok']} log={res['log_ok']} errors={res['errors']} "
                   + (f"probes={probes} " if probes else "")
                   + f"changed_lines={res['changed_lines']} calls={calls} writes={writes} refused={refused} secs={res['seconds']} tokens={tokens}", file=log, flush=True)
             trace.close()
@@ -1276,7 +1280,7 @@ def main():
                     if reset:
                         checkpoint_requests(cfg, sid, log)
                     time.sleep(6)
-                if not res["ok"]:
+                if not res["passed"]:
                     messages.append({"role": "user", "content": "I fixed that step myself; the files now contain the correct version. Continue with the next request."})
                 elif differs:
                     # the model's own version passed, and the checkpoint put the reference in its place: without a word
