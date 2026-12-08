@@ -1676,8 +1676,9 @@ EXAMPLES.append({
     "steps": [
         {"request": "Write a Citrus test for the order API in test/orders.citrus.it.yaml, in the Citrus YAML DSL (camel test init made a sample test there). The test runs the integration orders.camel.yaml with application.properties, posts the sample order sample-order.json to POST /orders, and verifies that the integration logs \"Order ORD-1001 accepted for C-482 with 2 line(s)\". After your change the test is run with camel test run test/orders.citrus.it.yaml.",
          # the sample test passes too: the test must verify the log line (logMessage, as the Citrus camel jbang verify
-         # action names it), and pass
-         "check": {"test_run": CO_TEST, "files": {CO_TEST: "logMessage:\\s*[\"']?Order ORD-1001 accepted for C-482 with 2 line\\(s\\)"}},
+         # action names it), and pass. The order id and customer may be Citrus test variables (q4in-5, -6, -8: variables
+         # orderId and customer, logMessage "Order ${orderId} accepted for ${customer} ..."; the test passed)
+         "check": {"test_run": CO_TEST, "files": {CO_TEST: "logMessage:\\s*[\"']?Order (ORD-1001|\\$\\{\\w+\\}) accepted for (C-482|\\$\\{\\w+\\}) with 2 line\\(s\\)"}},
          "reference": {CO_TEST: CO_T1}},
         {"request": "Add an HTTP case to the test: an order without a customer gets the answer 400 with {\"error\": \"an order needs a customer\"}.",
          # the expected error may be in the test or in a file that the test reads (q4fn-1..4 wrote it to
