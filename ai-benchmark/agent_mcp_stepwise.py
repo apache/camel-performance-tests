@@ -176,13 +176,19 @@ def error_key(l):
     return (l.get("time") or l.get("timestamp") or "") + "|" + (l.get("message") or l.get("msg") or "")[:120]
 
 
+def reload_status(out):
+    """The reload status of a write's answer: "reloaded" (routes), "properties" (application.properties), "failed", ...;
+    None when it has none."""
+    try:
+        return (json.loads(out).get("reload") or {}).get("status")
+    except Exception:
+        return None
+
+
 def reloaded(out):
     """Whether a write's answer says the app reloaded what it wrote: not an unchanged edit, a failed reload, or a file
     the app does not reload."""
-    try:
-        return (json.loads(out).get("reload") or {}).get("status") == "reloaded"
-    except Exception:
-        return False
+    return reload_status(out) == "reloaded"
 
 
 def began_before(e, t, spare=0.5):
@@ -963,8 +969,9 @@ def score(step, project, cfg, mcp, name, before, log=None):
     last = before.get("last_write")
     older = 0
     if last is not None:
-        after = sum(1 for l in lines if isinstance(l, dict) and lvl(l) == "ERROR" and error_key(l) not in last[0]
-                    and error_key(l) not in seen)
+        log_errors = [l for l in lines if isinstance(l, dict) and lvl(l) == "ERROR" and error_key(l) not in last[0]
+                      and error_key(l) not in seen]
+        after = len(log_errors)
         if isinstance(data, dict):
             errs = data.get("errors", []) or []
             # the records that failed after the last write (by their time, see records_since). A record whose exchange
@@ -978,6 +985,12 @@ def score(step, project, cfg, mcp, name, before, log=None):
             old = [began_before(e, before.get("last_write_at"), before.get("last_write_spare", 0.5)) for e in newest]
             older = sum(old)
             after += len(newest) - older
+            # the ERROR line the error handler logged for a record of the version before is of that version too
+            # (q4jn-9 ai-ticket-classifier s1: "Failed delivery for (MessageId: X on ExchangeId: X)")
+            old_ids = {e.get("exchangeId") for e, o in zip(newest, old) if o and e.get("exchangeId")}
+            same = sum(1 for l in log_errors if any(i in msg(l) for i in old_ids))
+            after -= same
+            older += same
             result["errors_after_last_write_times"] = [record_times(e) for e, o in zip(newest, old) if not o]
             result["errors_older_version_times"] = [record_times(e) for e, o in zip(newest, old) if o]
     else:
@@ -1170,6 +1183,13 @@ def main():
                             if reloaded(out):
                                 at = reload_logged(before["last_write"][2], t_call, time.time())
                                 before["last_write_at"], before["last_write_spare"] = (at, 0.1) if at else (t_call, 0.5)
+                            elif reload_status(out) == "properties":
+                                # a properties write starts a version too: the app reloads the properties and then
+                                # restarts the routes, after the write answered, so the snapshot has no reload record.
+                                # An exchange that began before the write was sent ran on the old properties (q4jn-9
+                                # ai-ticket-classifier s1: 2 errors of ${ollama.base.url}, begun 1.5 s before the
+                                # write that fixed it, failed after it and counted against the right version)
+                                before["last_write_at"], before["last_write_spare"] = t_call, 0.5
                         chars = len(out)
                         out = out[:CATALOG_RESULT_CAP if fn["name"] == "camel_catalog_doc" else TOOL_RESULT_CAP]
                         trace.write(json.dumps({"tool": fn["name"], "ms": ms, "args": {k: (v if k != "content" else v[:1500]) for k, v in args.items()}, "result": out[:TRACE_RESULT_CHARS], "chars": chars, "shown": len(out)}) + "\n"); trace.flush()
