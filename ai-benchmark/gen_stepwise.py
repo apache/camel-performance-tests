@@ -1355,16 +1355,11 @@ EXAMPLES.append({
 
 # ---------------------------------------------------------------- contracts/soap-facade and soap-client (SOAP with the soap Kamelets)
 # Claus, Nov 29: the SOAP examples of camel-jbang-examples#145 (issue #144). soap-source and soap-action come with
-# camel-kamelets 4.24; camel run takes the Kamelets of camel-kamelets-catalog-version (4.23.0 on main), so the seeds'
-# application.properties sets camel.jbang.kameletsVersion to the snapshot that the night build installs. The
-# service is served at /services/orders on the integration's HTTP server; the probes post SOAP 1.1 envelopes.
-# Kept out of steps-new until main's camel-kamelets-catalog-version is 4.24.0 (Nov 29): the MCP tools take the Kamelets
-# of the classpath (4.23.0), so camel_validate_source and every write result say "no Kamelet named soap-source in
-# the Kamelet catalog or the project", and camel_catalog_kamelet_doc says "Kamelet not found", whatever the project's
-# camel.jbang.kameletsVersion. Run with BENCH_STEPS_DIR=steps-soap; move them to NEW once the catalog has them.
-SOAP_SET = "steps-soap"
-SOAP_PROPS = ("camel.server.port=8080\n# the soap-source and soap-action Kamelets come with camel-kamelets 4.24\n"
-              "camel.jbang.kameletsVersion=4.24.0-SNAPSHOT\n")
+# camel-kamelets 4.24. In steps-new since Dec 10 2026: main has camel-kamelets-catalog-version 4.24.0 (#31650),
+# so camel run and the MCP tools both have the soap Kamelets. The service is served at /services/orders on the
+# integration's HTTP server; the probes post SOAP 1.1 envelopes.
+SOAP_SET = NEW
+SOAP_PROPS = "camel.server.port=8080\n"
 SOAP_NS = "http://camel.apache.org/examples/shop"
 WSSE_HEADER = ('<soap:Header><wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"'
                ' soap:mustUnderstand="1"><wsse:UsernameToken><wsse:Username>shop</wsse:Username><wsse:Password'
