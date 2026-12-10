@@ -1206,22 +1206,35 @@ RC_CREATE = '- route:\n    id: create-order\n    from:\n      uri: direct\n     
 RC_ORDER_JAVA = '/*\n * Licensed to the Apache Software Foundation (ASF) under one or more\n * contributor license agreements.  See the NOTICE file distributed with\n * this work for additional information regarding copyright ownership.\n * The ASF licenses this file to You under the Apache License, Version 2.0\n * (the "License"); you may not use this file except in compliance with\n * the License.  You may obtain a copy of the License at\n *\n *      http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an "AS IS" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\npackage camel.example;\n\nimport java.util.List;\n\n/**\n * An order of the shop, as the JSON of POST /orders binds to it: the REST DSL turns the request body into this record\n * (bindingMode json, type camel.example.Order), and the record back into JSON for the answer.\n */\npublic record Order(String orderId, String customer, String country, String status, List<Line> lines) {\n\n    /** One line of an order. */\n    public record Line(String sku, int qty, double price) {\n    }\n}\n'
 def rc_conf(api):
     return "- restConfiguration:\n    bindingMode: json\n" + ("    apiContextPath: openapi\n" if api else "")
-def rc_rest(get_id, post):
+# step 4: what GET /orders/{id} answers, in the API description (without it Camel describes no body: "default": {})
+RC_GET_DOC = ("        outType: camel.example.Order\n        responseMessage:\n          - code: \"200\"\n"
+              "            message: The order\n            responseModel: camel.example.Order\n"
+              "          - code: \"404\"\n            message: No order with that id\n")
+def rc_rest(get_id, post, documented=False):
     s = ("- rest:\n    path: /orders\n    get:\n      - id: listOrders\n        description: All orders\n"
          "        to:\n          uri: direct:list-orders\n")
     if get_id:
         s += ("      - id: getOrder\n        path: \"/{id}\"\n        description: One order, by its id\n"
-              "        to:\n          uri: direct:get-order\n")
+              + (RC_GET_DOC if documented else "") + "        to:\n          uri: direct:get-order\n")
     if post:
         s += ("    post:\n      - id: createOrder\n        description: Creates an order\n        type: camel.example.Order\n"
               "        to:\n          uri: direct:create-order\n")
     return s
-def rc_state(get_id, post, api):
-    parts = [rc_conf(api), rc_rest(get_id, post), RC_LIST] + ([RC_GET] if get_id else []) + ([RC_CREATE] if post else [])
+def rc_state(get_id, post, api, documented=False):
+    parts = [rc_conf(api), rc_rest(get_id, post, documented), RC_LIST] + ([RC_GET] if get_id else []) + ([RC_CREATE] if post else [])
     return "\n".join(parts)
 RC_NEW = ('{"orderId": "ORD-1004", "customer": "C-482", "country": "DK", "status": "paid", '
           '"lines": [{"sku": "CAMEL-MUG", "qty": 1, "price": 9.5}]}')
 RC_EMPTY = '{"orderId": "ORD-1005", "customer": "C-482", "country": "DK", "status": "paid", "lines": []}'
+# step 4 (Claus, Dec 10): a Citrus contract test of GET /orders/{id} against the API description the app serves
+# (openapi actions of Citrus: the response is validated against the schema of the operation). The description
+# Camel generates says no body for the operation ("default": {}), so the test fails ("No response body is expected
+# but one was found") until the REST DSL says what it answers: outType and responseMessage, or responseMessage with
+# a responseModel. Citrus takes the path parameter id from the test variable of that name. The resources of camel:
+# cli: run are relative to the folder of the integration, not to the test (../Order.java: "File does not exist").
+# The reference passed with camel test run in 11 s (Dec 10), and fails with the step 3 route.
+RC_TEST = "test/orders-api.citrus.it.yaml"
+RC_T4 = 'name: orders-api-test\ndescription: GET /orders/{id} answers as the API description of the integration says\nvariables:\n  - name: id\n    value: ORD-1002\nactions:\n  - camel:\n      cli:\n        run:\n          integration:\n            name: "rest-code-first"\n            file: "../rest-code-first.camel.yaml"\n            systemProperties:\n              file: "../application.properties"\n          resources:\n            - "Order.java"\n  - camel:\n      cli:\n        verify:\n          integration: "rest-code-first"\n          logMessage: "Started list-orders"\n  - openapi:\n      specification: http://localhost:8080/openapi\n      client: http://localhost:8080\n      sendRequest:\n        operation: getOrder\n  - openapi:\n      specification: http://localhost:8080/openapi\n      client: http://localhost:8080\n      receiveResponse:\n        operation: getOrder\n        status: 200\n'
 EXAMPLES.append({
     "name": "contracts-rest-code-first", "route_file": RC, "props_file": "application.properties", "wait_seconds": 8,
     "seed": "contracts-rest-code-first", "steps_dir": NEW,
@@ -1239,6 +1252,12 @@ EXAMPLES.append({
         {"request": "Serve the API description that Camel generates from the REST operations at /openapi. The integration is restarted after your change.",
          "check": {"probes": [GET("/openapi", 200, "\"/orders/\\{id\\}\"")]},
          "reference": {RC: rc_state(True, True, True), "application.properties": PORT_PROPS + "camel.jbang.dependencies=camel:openapi-java\n"}, "restart": True},
+        {"request": "The API description at /openapi must say what GET /orders/{id} answers: 200 with an Order (the record camel.example.Order), and 404 when there is no order with that id. Write a Citrus test in test/orders-api.citrus.it.yaml, in the Citrus YAML DSL, that runs the integration rest-code-first.camel.yaml with Order.java and application.properties, and checks the answer of GET /orders/ORD-1002 against that API description with the openapi actions of Citrus (the specification at http://localhost:8080/openapi, the operation getOrder). After your change the test is run with camel test run test/orders-api.citrus.it.yaml.",
+         # the answers stay as they were with the binding of an outType; the test may not turn the schema validation off
+         "check": {"test_run": RC_TEST, "probes": [GET("/orders/ORD-1002", 200, "^\\s*\\{.*\"customer\":\"C-207\""), GET("/orders/ORD-9999", 404, "unknown order ORD-9999")],
+                   "files": {RC_TEST: "^(?![\\s\\S]*schemaValidation:\\s*false)[\\s\\S]*operation:\\s*[\"']?getOrder"},
+                   "test_data": {RC_TEST: "ORD-1002"}},
+         "reference": {RC: rc_state(True, True, True, True), RC_TEST: RC_T4}},
     ]})
 
 
