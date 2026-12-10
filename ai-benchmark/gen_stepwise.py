@@ -848,6 +848,26 @@ KO_T4 = ("name: kafka-orders-test\ndescription: An order sent to the orders topi
          "          logMessage: \"Dispatching ORD-2001 from partition\"\n"
          "  - camel:\n      cli:\n        verify:\n          integration: \"kafka-orders\"\n"
          "          logMessage: \"Fulfilment: 1 line(s) of ORD-2001 to the warehouse\"\n")
+# step 5 (Claus, Dec 10): test first. The notification route publishes an email event with the total of the order to the
+# topic emails, and a Citrus test receives the event of its own order from that topic. The topic keeps the events of the
+# orders of every run (ORD-1001 has the total 49.4), so the test selects its record by key: receive select:
+# "citrus_kafka_messageKey = 'ORD-2002' AND event-lookback-window = 'PT1M'" (Citrus refuses a key selector without a
+# window); the key comes with the kafka.KEY header the consumers of notifications and orders pass on. Without the select
+# the test reads the event of ORD-1001; with the step 4 route it finds no record. Two runs of the test within the
+# window find two records ("More than one matching record"): the rounds of a night are far more apart. A select
+# looks only at the records the topic has when the receive starts, it does not wait for one: the reference waits for
+# the log of the notification of ORD-2002 first (qwen4's test without that wait received at the start of the app
+# and found nothing, cctest2). The harness
+# starts Kafka fresh for every pass: on a Kafka with the topics of many earlier runs, the app replays them all at its
+# start (autoOffsetReset earliest in a new group) and the event of the test came after the receive gave up (Dec 10).
+# The reference passed with camel test run in 27 s, and in the harness in 39 s (koref5b, Dec 10).
+KO_EMAIL = (set_body("groovy", "\"[orderId: body.orderId, customer: body.customer, total: body.lines.sum { it.qty * it.price }]\"")
+            + MARSHAL_JSON + kafka_to("emails"))
+KO_NOTIFY_LOG = log("Notification: email to customer ${body[customer]} about ${body[orderId]}")
+ko_s5 = ko_s4.replace(KO_NOTIFY_LOG, KO_NOTIFY_LOG + KO_EMAIL)
+assert ko_s5 != ko_s4
+KO5_TEST = "test/kafka-emails.citrus.it.yaml"
+KO_T5 = 'name: kafka-emails-test\ndescription: The notification of an order publishes its email event with the total\nendpoints:\n  - kafka:\n      name: ordersTopic\n      topic: orders\n      server: localhost:9092\n  - kafka:\n      name: emailsTopic\n      topic: emails\n      server: localhost:9092\nactions:\n  - camel:\n      cli:\n        run:\n          integration:\n            name: "kafka-orders"\n            file: "../kafka-orders.camel.yaml"\n            systemProperties:\n              file: "../application.properties"\n  - camel:\n      cli:\n        verify:\n          integration: "kafka-orders"\n          logMessage: "Published ORD-1001 to the orders topic"\n  - send:\n      endpoint: ordersTopic\n      message:\n        headers:\n          - name: citrus_kafka_messageKey\n            value: "ORD-2002"\n        body:\n          data: \'{"orderId": "ORD-2002", "customer": "C-901", "country": "SE", "status": "paid", "lines": [{"sku": "CAMEL-MUG", "qty": 3, "price": 9.50}, {"sku": "CAMEL-CAP", "qty": 1, "price": 14.00}]}\'\n  - camel:\n      cli:\n        verify:\n          integration: "kafka-orders"\n          logMessage: "Notification: email to customer C-901 about ORD-2002"\n  - receive:\n      endpoint: emailsTopic\n      select: "citrus_kafka_messageKey = \'ORD-2002\' AND event-lookback-window = \'PT1M\'"\n      message:\n        body:\n          data: \'{"orderId": "ORD-2002", "customer": "C-901", "total": 42.5}\'\n'
 EXAMPLES.append({
     "name": "connect-service-kafka-orders", "route_file": KO, "props_file": "application.properties", "wait_seconds": 20,
     "seed": "connect-service-kafka-orders", "infra": ["kafka"], "steps_dir": NEW,
@@ -869,6 +889,11 @@ EXAMPLES.append({
                    "files": {KO_TEST: "Fulfilment: 1 line\\(s\\) of (ORD-2001|\\$\\{\\w+\\}) to the warehouse"},
                    "test_data": {KO_TEST: "ORD-2001"}},
          "reference": {KO_TEST: KO_T4}},
+        {"request": "Work test first. The notification route must also publish an email event to the topic emails: the JSON {\"orderId\": ..., \"customer\": ..., \"total\": ...}, where total is the sum of qty times price over the lines of the order. First write a Citrus test in test/kafka-emails.citrus.it.yaml, in the Citrus YAML DSL: it runs the integration kafka-orders.camel.yaml with application.properties, sends the paid order {\"orderId\": \"ORD-2002\", \"customer\": \"C-901\", \"country\": \"SE\", \"status\": \"paid\", \"lines\": [{\"sku\": \"CAMEL-MUG\", \"qty\": 3, \"price\": 9.50}, {\"sku\": \"CAMEL-CAP\", \"qty\": 1, \"price\": 14.00}]} to the orders topic with ORD-2002 as the record key, and receives from the emails topic the event of ORD-2002 (the topic also has the events of other orders) with customer C-901 and total 42.5. Then change the route so that the test passes. After your change the test is run with camel test run test/kafka-emails.citrus.it.yaml.",
+         # the route publishes to emails; the test expects the total of its order (42.5, or 42.50 as written)
+         "check": {"test_run": KO5_TEST, "file_regex": "topic: emails|kafka:emails",
+                   "files": {KO5_TEST: "42\\.50?"}, "test_data": {KO5_TEST: "ORD-2002"}},
+         "reference": {KO: ko_s5, KO5_TEST: KO_T5}},
     ]})
 
 
