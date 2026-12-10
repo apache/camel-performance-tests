@@ -916,6 +916,13 @@ jr_s3_stub = jr_intake(True) + "\n" + jr_reserve(True, False, False) + "\n" + JR
 jr_s3 = jr_intake(True) + "\n" + jr_reserve(True, False, False) + "\n" + JR_STOCK
 jr_s4 = jr_intake(True) + "\n" + jr_reserve(True, True, False) + "\n" + JR_STOCK + "\n" + JR_DEAD
 jr_s5 = jr_intake(True) + "\n" + jr_reserve(True, True, True) + "\n" + JR_STOCK + "\n" + JR_DEAD + "\n" + JR_TOPIC
+# step 6 (Claus, Dec 10): the Citrus test of the stock service. The test asks the stock queue itself with request-reply
+# (a jms synchronous endpoint), so it checks the answers of stock-service, which the log checks of steps 2-3 only
+# see through reserve-order. It does not receive from orders.dead or orders.reserved: the routes of the app
+# consume those too. Citrus has no JMS client of its own: the connection factory class comes with a
+# "# deps:" modeline. The reference passed with camel test run in 12 s (Dec 10); a wrong answer fails it at once.
+JR_TEST = "test/jms-request-reply.citrus.it.yaml"
+JR_T6 = '# deps: org.apache.activemq:artemis-jakarta-client:2.57.0\nname: jms-request-reply-test\ndescription: The stock service answers whether an order can be reserved\nconfiguration:\n  beans:\n    - name: artemisCF\n      type: org.apache.activemq.artemis.jms.client.ActiveMQConnectionFactory\n      properties:\n        brokerURL: tcp://localhost:61616\n        user: artemis\n        password: artemis\nendpoints:\n  - jms:\n      synchronous:\n        name: stockService\n        destination: stock\n        connectionFactory: artemisCF\nactions:\n  - camel:\n      cli:\n        run:\n          integration:\n            name: "jms-request-reply"\n            file: "../jms-request-reply.camel.yaml"\n            systemProperties:\n              file: "../application.properties"\n  - camel:\n      cli:\n        verify:\n          integration: "jms-request-reply"\n          logMessage: "Stock service answered for ORD-1001: reserved"\n  - send:\n      endpoint: stockService\n      message:\n        body:\n          data: \'{"orderId": "ORD-3001", "customer": "C-900", "country": "DK", "status": "paid", "lines": [{"sku": "CAMEL-MUG", "qty": 2, "price": 9.50}]}\'\n  - receive:\n      endpoint: stockService\n      message:\n        body:\n          data: "reserved"\n  - send:\n      endpoint: stockService\n      message:\n        body:\n          data: \'{"orderId": "ORD-3002", "customer": "C-900", "country": "DK", "status": "paid", "lines": [{"sku": "CAMEL-MUG", "qty": 1, "price": 9.50}, {"sku": "CAMEL-CAP", "qty": 1, "price": 14.00}]}\'\n  - receive:\n      endpoint: stockService\n      message:\n        body:\n          data: "not enough CAMEL-CAP"\n'
 EXAMPLES.append({
     "name": "connect-service-jms-request-reply", "route_file": JR, "props_file": "application.properties", "wait_seconds": 15,
     "seed": "connect-service-jms-request-reply", "infra": ["artemis"], "steps_dir": NEW,
@@ -951,6 +958,11 @@ EXAMPLES.append({
         {"request": "Publish each reserved order to the topic orders.reserved, and add two routes, shipping and invoicing, that subscribe to it and log \"Shipping ${header.orderId}\" and \"Invoicing ${header.orderId}\".",
          "check": {"log_regex": ["Shipping ORD-1001", "Invoicing ORD-1001"], "log_not_regex": "Shipping ORD-1003", "errors_ok": True},
          "reference": {JR: jr_s5}},
+        {"request": "Write a Citrus test for the stock service in test/jms-request-reply.citrus.it.yaml, in the Citrus YAML DSL. The test runs the integration jms-request-reply.camel.yaml with application.properties and asks the stock service with request-reply on the queue stock of the Artemis broker (tcp://localhost:61616, user artemis, password artemis): the order {\"orderId\": \"ORD-3001\", \"customer\": \"C-900\", \"country\": \"DK\", \"status\": \"paid\", \"lines\": [{\"sku\": \"CAMEL-MUG\", \"qty\": 2, \"price\": 9.50}]} must get the answer \"reserved\", and the order {\"orderId\": \"ORD-3002\", \"customer\": \"C-900\", \"country\": \"DK\", \"status\": \"paid\", \"lines\": [{\"sku\": \"CAMEL-MUG\", \"qty\": 1, \"price\": 9.50}, {\"sku\": \"CAMEL-CAP\", \"qty\": 1, \"price\": 14.00}]} must get \"not enough CAMEL-CAP\". After your change the test is run with camel test run test/jms-request-reply.citrus.it.yaml.",
+         # the answers must be in the test (a receive or an assert), and the orders it sends may be in files under test/
+         "check": {"test_run": JR_TEST, "files": {JR_TEST: "not enough CAMEL-CAP"},
+                   "test_data": {JR_TEST: "ORD-3002"}},
+         "reference": {JR_TEST: JR_T6}},
     ]})
 
 
