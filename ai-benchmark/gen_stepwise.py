@@ -829,6 +829,25 @@ ko_s1 = ko_incoming(False, False) + "\n" + ko_dispatch(False, False)
 ko_s2 = ko_incoming(True, False) + "\n" + KO_VALIDATE + "\n" + ko_dispatch(False, False)
 ko_s3 = ko_incoming(True, False) + "\n" + KO_VALIDATE + "\n" + ko_dispatch(True, False) + KO_DEPARTMENTS
 ko_s4 = ko_incoming(True, True) + "\n" + KO_VALIDATE + "\n" + ko_dispatch(True, True) + KO_DEPARTMENTS
+# step 4 (Claus, Dec 10): the Citrus test of the Kafka flow. The test sends its own order to the orders topic with a
+# record key, so it does not depend on what the app published before (the topic keeps the orders of every reload); the
+# endpoint may be a named endpoint of the test (endpoints: - kafka:) or a kafka: endpoint URI. No sample test in the
+# project: since SourceValidator.isCitrusTest the write tools take a new test file. The reference passed with camel
+# test run in 27 s (Dec 10); with a wrong log line it fails after the 2 minutes of the verify.
+KO_TEST = "test/kafka-orders.citrus.it.yaml"
+KO_T4 = ("name: kafka-orders-test\ndescription: An order sent to the orders topic is dispatched to fulfilment\n"
+         "endpoints:\n  - kafka:\n      name: ordersTopic\n      topic: orders\n      server: localhost:9092\nactions:\n"
+         "  - camel:\n      cli:\n        run:\n          integration:\n            name: \"kafka-orders\"\n"
+         "            file: \"../kafka-orders.camel.yaml\"\n            systemProperties:\n              file: \"../application.properties\"\n"
+         "  - camel:\n      cli:\n        verify:\n          integration: \"kafka-orders\"\n"
+         "          logMessage: \"Published ORD-1001 to the orders topic\"\n"
+         "  - send:\n      endpoint: ordersTopic\n      message:\n        headers:\n          - name: citrus_kafka_messageKey\n"
+         "            value: \"ORD-2001\"\n        body:\n"
+         "          data: '{\"orderId\": \"ORD-2001\", \"customer\": \"C-900\", \"country\": \"DK\", \"status\": \"paid\", \"lines\": [{\"sku\": \"CAMEL-MUG\", \"qty\": 4, \"price\": 9.50}]}'\n"
+         "  - camel:\n      cli:\n        verify:\n          integration: \"kafka-orders\"\n"
+         "          logMessage: \"Dispatching ORD-2001 from partition\"\n"
+         "  - camel:\n      cli:\n        verify:\n          integration: \"kafka-orders\"\n"
+         "          logMessage: \"Fulfilment: 1 line(s) of ORD-2001 to the warehouse\"\n")
 EXAMPLES.append({
     "name": "connect-service-kafka-orders", "route_file": KO, "props_file": "application.properties", "wait_seconds": 20,
     "seed": "connect-service-kafka-orders", "infra": ["kafka"], "steps_dir": NEW,
@@ -843,6 +862,13 @@ EXAMPLES.append({
         {"request": "Publish each order with its order id as the Kafka record key, and change the log of dispatch to \"Dispatching ${header.CamelKafkaKey} from partition ${header.CamelKafkaPartition} offset ${header.CamelKafkaOffset}\".",
          "check": {"log_regex": "Dispatching ORD-1001 from partition \\d+ offset \\d+"},
          "reference": {KO: ko_s4}},
+        {"request": "Write a Citrus test for the Kafka flow in test/kafka-orders.citrus.it.yaml, in the Citrus YAML DSL. The test runs the integration kafka-orders.camel.yaml with application.properties, sends the paid order {\"orderId\": \"ORD-2001\", \"customer\": \"C-900\", \"country\": \"DK\", \"status\": \"paid\", \"lines\": [{\"sku\": \"CAMEL-MUG\", \"qty\": 4, \"price\": 9.50}]} to the orders topic of the Kafka broker at localhost:9092 with ORD-2001 as the record key, and verifies that the integration logs \"Dispatching ORD-2001 from partition\" and \"Fulfilment: 1 line(s) of ORD-2001 to the warehouse\". After your change the test is run with camel test run test/kafka-orders.citrus.it.yaml.",
+         # the dispatch log of step 3 stays: the test passes only when the record key reaches it. The order may be in
+         # the test or in a file under test/ that the test reads
+         "check": {"test_run": KO_TEST, "file_regex": "Dispatching \\$\\{header\\.CamelKafkaKey\\}",
+                   "files": {KO_TEST: "Fulfilment: 1 line\\(s\\) of (ORD-2001|\\$\\{\\w+\\}) to the warehouse"},
+                   "test_data": {KO_TEST: "ORD-2001"}},
+         "reference": {KO_TEST: KO_T4}},
     ]})
 
 
