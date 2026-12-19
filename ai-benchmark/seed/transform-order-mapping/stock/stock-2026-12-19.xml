@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<stock xmlns="urn:acme:stock" date="2026-12-19">
+  <item sku="CAMEL-MUG">
+    <available>42</available>
+  </item>
+  <item sku="CAMEL-TSHIRT">
+    <available>120</available>
+  </item>
+  <item sku="CAMEL-CAP">
+    <available>0</available>
+  </item>
+</stock>

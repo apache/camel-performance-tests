@@ -1774,6 +1774,160 @@ EXAMPLES.append({
     ]})
 
 
+# ---------------------------------------------------------------- transform/order-mapping (data mapping: shapes, namespaces, XSD)
+# Dec 19 2026 (Claus: a data mapping example for the new tools camel_eval_dataformat and the shape/path notes of
+# camel_eval_expression, CAMEL-24908 and its split). The traps: an order file is a JSON array with ONE order (a List
+# of one Map, step 1); the stock XML has a default namespace, which a plain xpath misses (step 3); the XML shipment
+# must validate against shipment.xsd, one <parcel> per parcel (lines vs line, step 4); a change request on the
+# mapping (step 5). The orders: 1001 = 3 x 12.50 + 1 x 20.00 = 57.50; 1002 = 0 x 9.95 + 2 x 12.50 = 25.00 (the qty 0
+# line goes in step 5); 1003 = 4 x 19.99 = 79.96.
+OM = "order-mapping.camel.yaml"
+OM_FROM = r"""- route:
+    id: orders
+    from:
+      uri: file
+      parameters:
+        directoryName: orders
+        noop: true
+        include: ".*\\.json"
+        sortBy: "file:name"
+      steps:
+        - log:
+            message: "Order file ${file:name} received"
+"""
+OM_READ = r"""        - unmarshal:
+            json:
+              library: Jackson
+        - setBody:
+            expression:
+              groovy:
+                expression: "body[0]"
+        - setVariable:
+            name: orderId
+            expression:
+              simple:
+                expression: "${body[orderId]}"
+        - setVariable:
+            name: total
+            expression:
+              groovy:
+                expression: "String.format(Locale.ROOT, '%.2f', body.items.sum { it.qty * it.price })"
+        - log:
+            message: "Order ${variable.orderId} for ${body[customer][name]}: ${body[items].size()} item(s), total ${variable.total} EUR"
+"""
+def om_map(step5):
+    parcels = "body.items.findAll { it.qty > 0 }.collect { [sku: it.sku, count: it.qty] }" if step5 else "body.items.collect { [sku: it.sku, count: it.qty] }"
+    total = ", total: body.items.sum { it.qty * it.price }.round(2)" if step5 else ""
+    return ("        - setVariable:\n            name: shipment\n            expression:\n              groovy:\n"
+            "                expression: \"[shipmentRef: body.orderId, recipient: [customerNo: body.customer.id, name: body.customer.name], parcels: "
+            + parcels + total + "]\"\n")
+OM_JSON = r"""        - setBody:
+            expression:
+              simple:
+                expression: "${variable.shipment}"
+        - marshal:
+            json:
+              library: Jackson
+        - to:
+            uri: file
+            parameters:
+              directoryName: outbox
+              fileName: "${variable.orderId}.json"
+"""
+OM_XML = r"""        - setBody:
+            expression:
+              simple:
+                expression: "${variable.shipment}"
+        - setBody:
+            expression:
+              groovy:
+                expression: |-
+                  "<shipment><shipmentRef>${body.shipmentRef}</shipmentRef><recipient><customerNo>${body.recipient.customerNo}</customerNo><name>${body.recipient.name}</name></recipient>" + body.parcels.collect { "<parcel><sku>${it.sku}</sku><count>${it.count}</count></parcel>" }.join() + "</shipment>"
+        - to:
+            uri: validator:file:shipment.xsd
+        - to:
+            uri: file
+            parameters:
+              directoryName: outbox
+              fileName: "${variable.orderId}.xml"
+"""
+OM_STOCK = r"""- route:
+    id: stock-levels
+    from:
+      uri: file
+      parameters:
+        directoryName: stock
+        noop: true
+        include: ".*\\.xml"
+      steps:
+        - split:
+            expression:
+              xpath:
+                expression: "/s:stock/s:item"
+                namespace:
+                  - key: s
+                    value: "urn:acme:stock"
+            steps:
+              - setVariable:
+                  name: sku
+                  expression:
+                    xpath:
+                      expression: "/*/@sku"
+                      resultType: java.lang.String
+              - setVariable:
+                  name: available
+                  expression:
+                    xpath:
+                      expression: "/*/*[local-name()='available']/text()"
+                      resultType: java.lang.String
+              - log:
+                  message: "Stock ${variable.sku}: ${variable.available} available"
+"""
+def om_json_rx(order, customer, name, parcels):
+    rx = r'(?s)(?=.*"shipmentRef"\s*:\s*"' + order + r'")(?=.*"customerNo"\s*:\s*"' + customer + r'")(?=.*"name"\s*:\s*"' + name + r'")(?=.*"parcels"\s*:\s*\[)'
+    for sku, n in parcels:
+        rx += r'(?=.*"sku"\s*:\s*"' + sku + r'"\s*,\s*"count"\s*:\s*' + str(n) + r'\b)'
+    return rx
+def om_xml_rx(order, customer, parcels):
+    rx = r"(?s)<shipmentRef>" + order + r"</shipmentRef>.*<customerNo>" + customer + r"</customerNo>"
+    for sku, n in parcels:
+        rx += r".*<parcel>\s*<sku>" + sku + r"</sku>\s*<count>" + str(n) + r"</count>\s*</parcel>"
+    return rx
+om_s1 = OM_FROM + OM_READ
+om_s2 = om_s1 + om_map(False) + OM_JSON
+om_s3 = om_s2 + "\n" + OM_STOCK
+om_s4 = OM_FROM + OM_READ + om_map(False) + OM_JSON + OM_XML + "\n" + OM_STOCK
+om_s5 = OM_FROM + OM_READ + om_map(True) + OM_JSON + OM_XML + "\n" + OM_STOCK
+EXAMPLES.append({
+    "name": "transform-order-mapping", "route_file": OM, "props_file": "application.properties", "wait_seconds": 10,
+    "seed": "transform-order-mapping", "steps_dir": NEW, "clear_dirs": ["outbox"],
+    "initial": {OM: OM_FROM, "application.properties": DATA_DIR + "outbox\n"},
+    "steps": [
+        {"request": "Each order file in orders/ holds a JSON array with one order. For each file, log \"Order <orderId> for <customer name>: <number of items> item(s), total <total> EUR\", where the total is the sum of qty times price of the items, with two decimals.",
+         "check": {"log_regex": ["Order ORD-1001 for Nordic Mugs ApS: 2 item\\(s\\), total 57\\.50 EUR",
+                                 "Order ORD-1002 for Desert Gear GmbH: 2 item\\(s\\), total 25\\.00 EUR",
+                                 "Order ORD-1003 for Oasis Shop: 1 item\\(s\\), total 79\\.96 EUR"]},
+         "reference": {OM: om_s1}},
+        {"request": "Write a shipment for the courier to outbox/<orderId>.json for each order, as JSON: {\"shipmentRef\": <orderId>, \"recipient\": {\"customerNo\": <customer id>, \"name\": <customer name>}, \"parcels\": [one {\"sku\": <sku>, \"count\": <qty>} per item]}.",
+         "check": {"files": {"outbox/ORD-1001.json": om_json_rx("ORD-1001", "C-482", "Nordic Mugs ApS", [("CAMEL-MUG", 3), ("CAMEL-TSHIRT", 1)]),
+                             "outbox/ORD-1003.json": om_json_rx("ORD-1003", "C-134", "Oasis Shop", [("CAMEL-TSHIRT", 4)])}},
+         "reference": {OM: om_s2}},
+        {"request": "The warehouse puts stock files in stock/, as XML (see stock/stock-2026-12-19.xml). Add a route stock-levels that reads them, keeps the files where they are, and logs \"Stock <sku>: <available> available\" for each item.",
+         "check": {"log_regex": ["Stock CAMEL-MUG: 42 available", "Stock CAMEL-TSHIRT: 120 available", "Stock CAMEL-CAP: 0 available"]},
+         "reference": {OM: om_s3}},
+        {"request": "The customs system wants the shipment as XML too: write it to outbox/<orderId>.xml in the format of shipment.xsd (in the project), and validate each document against shipment.xsd before it is written.",
+         "check": {"file_regex": "validator",
+                   "files": {"outbox/ORD-1001.xml": om_xml_rx("ORD-1001", "C-482", [("CAMEL-MUG", 3), ("CAMEL-TSHIRT", 1)]),
+                             "outbox/ORD-1003.xml": om_xml_rx("ORD-1003", "C-134", [("CAMEL-TSHIRT", 4)])}},
+         "reference": {OM: om_s4}},
+        {"request": "The courier and the customs system want no parcel for an item with qty 0, in the JSON and in the XML shipment. The JSON shipment also gets a field total with the order total, as a number.",
+         "check": {"files": {"outbox/ORD-1002.json": r'(?s)^(?!.*CAMEL-CAP)(?=.*"sku"\s*:\s*"CAMEL-MUG"\s*,\s*"count"\s*:\s*2\b)(?=.*"total"\s*:\s*25(\.0+)?[\s,}])',
+                             "outbox/ORD-1002.xml": r"(?s)^(?!.*CAMEL-CAP).*<parcel>\s*<sku>CAMEL-MUG</sku>\s*<count>2</count>\s*</parcel>",
+                             "outbox/ORD-1001.json": r'"total"\s*:\s*57\.50?[\s,}]'}},
+         "reference": {OM: om_s5}},
+    ]})
+
+
 def write_project(ex):
     d = os.path.join(PROJECTS, ex["name"])
     shutil.rmtree(d, ignore_errors=True)

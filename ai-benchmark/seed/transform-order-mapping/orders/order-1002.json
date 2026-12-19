@@ -1,0 +1,1 @@
+[{"orderId": "ORD-1002", "customer": {"id": "C-207", "name": "Desert Gear GmbH"}, "items": [{"sku": "CAMEL-CAP", "qty": 0, "price": 9.95}, {"sku": "CAMEL-MUG", "qty": 2, "price": 12.50}]}]

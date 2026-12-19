@@ -1,0 +1,1 @@
+[{"orderId": "ORD-1001", "customer": {"id": "C-482", "name": "Nordic Mugs ApS"}, "items": [{"sku": "CAMEL-MUG", "qty": 3, "price": 12.50}, {"sku": "CAMEL-TSHIRT", "qty": 1, "price": 20.00}]}]
