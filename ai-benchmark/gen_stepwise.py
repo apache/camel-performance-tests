@@ -1928,6 +1928,154 @@ EXAMPLES.append({
     ]})
 
 
+# ---------------------------------------------------------------- fail-well/fix-broken (find and fix bugs from symptoms)
+# Dec 19 2026 (Claus: "yes build the fix a broken integration example"). Every other example asks the model to build;
+# here the project starts with four bugs, and each step gives only the symptom a user sees. The bugs come from the
+# nights: (1) a jsonpath to a field that is not there (PathNotFoundException for every order); (2) a request-reply to
+# the stock service replaces the order body (q4p jms s2): the log line after it fails; (3) an onException without
+# handled (q4o batch s2): the reject is written, but the order still fails with an error; (4) a file filter that
+# never matches (silent: no log, no error). Step k's reference has bugs 1..k fixed. ORD-1004 has the total N/A.
+# The provider route copies samples/ into inbox/, and intake moves each file to done/ or failed/: with noop: true a
+# failed file was polled again every 500 ms, and the errors of the old version reached the reference of step 3.
+FB = "fix-broken.camel.yaml"
+def fb_state(fixed):
+    onexc = r"""- onException:
+    exception:
+      - java.lang.IllegalArgumentException
+""" + ("""    handled:
+      constant: "true"
+""" if fixed >= 3 else "") + r"""    steps:
+      - log:
+          message: "Order ${variable.orderId} rejected: ${exception.message}"
+      - marshal:
+          json:
+            library: Jackson
+      - to:
+          uri: file
+          parameters:
+            directoryName: rejects
+            fileName: "${file:name}"
+
+"""
+    provider = r"""- route:
+    id: provider
+    from:
+      uri: file
+      parameters:
+        directoryName: samples
+        noop: true
+        sortBy: "file:name"
+      steps:
+        - to:
+            uri: file
+            parameters:
+              directoryName: inbox
+
+"""
+    intake = r"""- route:
+    id: intake
+    from:
+      uri: file
+      parameters:
+        directoryName: inbox
+        include: ".*\\.json"
+        move: done
+        moveFailed: failed
+        sortBy: "file:name"
+      steps:
+        - unmarshal:
+            json:
+              library: Jackson
+        - setVariable:
+            name: orderId
+            expression:
+              jsonpath:
+                expression: """ + ('"$.orderId"' if fixed >= 1 else '"$.order.id"') + r"""
+        - log:
+            message: "Order ${variable.orderId} accepted"
+        - filter:
+            expression:
+              groovy:
+                expression: "!body.total.isBigDecimal()"
+            steps:
+              - throwException:
+                  exceptionType: java.lang.IllegalArgumentException
+                  message: "invalid total ${body[total]}"
+        - to:
+            uri: direct:reserve
+        - choice:
+            when:
+              - expression:
+                  simple:
+                    expression: "${body[total]} > 100"
+                steps:
+                  - log:
+                      message: "Large order ${variable.orderId}: ${body[total]} EUR"
+            otherwise:
+              steps:
+                - log:
+                    message: "Order ${variable.orderId}: ${body[total]} EUR"
+
+"""
+    reserve = r"""- route:
+    id: reserve
+    from:
+      uri: direct:reserve
+      steps:
+        - to:
+            uri: direct:stock-check
+""" + ("""            variableReceive: stockAnswer
+""" if fixed >= 2 else "") + r"""        - log:
+            message: "Reserved ${variable.orderId} for ${body[customer]}: """ + ("${variable.stockAnswer}" if fixed >= 2 else "${body}") + r""""
+
+- route:
+    id: stock-service
+    from:
+      uri: direct:stock-check
+      steps:
+        - setBody:
+            expression:
+              constant:
+                expression: "reserved"
+
+"""
+    returns = r"""- route:
+    id: returns
+    from:
+      uri: file
+      parameters:
+        directoryName: returns
+        noop: true
+        include: """ + (r'"ret-.*\\.json"' if fixed >= 4 else r'"return-.*\\.json"') + r"""
+      steps:
+        - unmarshal:
+            json:
+              library: Jackson
+        - log:
+            message: "Return ${body[returnId]} for ${body[orderId]} received"
+"""
+    return onexc + provider + intake + reserve + returns
+EXAMPLES.append({
+    "name": "fail-well-fix-broken", "route_file": FB, "props_file": "application.properties", "wait_seconds": 10,
+    "seed": "fail-well-fix-broken", "steps_dir": NEW, "clear_dirs": ["inbox", "rejects"],
+    "initial": {FB: fb_state(0), "application.properties": DATA_DIR + "inbox,rejects\n"},
+    "steps": [
+        {"request": "No order gets accepted: every order file ends in inbox/failed, and the integration logs an error for each. Find the cause and fix it, so each order logs \"Order <orderId> accepted\" again.",
+         "check": {"log_regex": ["Order ORD-1001 accepted", "Order ORD-1002 accepted", "Order ORD-1003 accepted"], "errors_ok": True},
+         "reference": {FB: fb_state(1)}},
+        {"request": "Now the reservation fails: after the stock check the integration logs an error for each order, and no order gets to the \"Large order\" or \"Order <orderId>: <total> EUR\" line. Fix it, so each order logs \"Reserved <orderId> for <customer>: <the answer of the stock check>\" and then goes on as the order it was.",
+         "check": {"log_regex": ["Reserved ORD-1001 for C-482: reserved", "Large order ORD-1001: 250\\.00 EUR", "Order ORD-1002: 49\\.90 EUR",
+                                 "Large order ORD-1003: 1200\\.00 EUR"], "errors_ok": True},
+         "reference": {FB: fb_state(2)}},
+        {"request": "ORD-1004 has an invalid total. It is logged as rejected and written to rejects/, but the integration also logs it as a failed exchange with a stack trace, and its file ends in inbox/failed. A rejected order is a normal outcome here: keep the reject, without the failure.",
+         "check": {"log_regex": "Order ORD-1004 rejected: invalid total N/A", "files": {"rejects/order-1004.json": "ORD-1004"}},
+         "reference": {FB: fb_state(3)}},
+        {"request": "The return files in returns/ are never processed: there is no log line and no error for them. Find out why and fix it, so each return logs \"Return <returnId> for <orderId> received\".",
+         "check": {"log_regex": ["Return RET-501 for ORD-1001 received", "Return RET-502 for ORD-1003 received"]},
+         "reference": {FB: fb_state(4)}},
+    ]})
+
+
 def write_project(ex):
     d = os.path.join(PROJECTS, ex["name"])
     shutil.rmtree(d, ignore_errors=True)
