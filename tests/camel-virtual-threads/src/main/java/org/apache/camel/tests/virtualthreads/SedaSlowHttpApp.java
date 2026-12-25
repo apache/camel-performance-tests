@@ -18,21 +18,27 @@ package org.apache.camel.tests.virtualthreads;
 
 import org.apache.camel.Exchange;
 import org.apache.camel.builder.RouteBuilder;
+import org.apache.camel.component.seda.SedaEndpoint;
 import org.apache.camel.main.Main;
 
 /**
  * Accepts orders over HTTP, puts them on a SEDA queue, and calls the slow service for each of them.
  *
- * System properties: limit (orders handled at once, "default" for the defaults of Camel, "perTask" for a new thread
- * per order without a limit, or "perTask100" for a new thread per order and at most 100 at once), port, slow (URL of
- * the slow service), jfr (file for a recording of the measured time), and camel.threads.virtual.enabled.
+ * System properties: client (http or netty-http), limit (orders handled at once, "default" for the defaults of Camel,
+ * "perTask" for a new thread per order without a limit, or "perTask100" for a new thread per order and at most 100 at
+ * once), port, slow (URL of the slow service), jfr (file for a recording of the measured time), and
+ * camel.threads.virtual.enabled.
  */
 public class SedaSlowHttpApp {
 
     public static void main(String[] args) throws Exception {
         String limit = System.getProperty("limit", "default");
+        String client = System.getProperty("client", "http");
         String slow = System.getProperty("slow", "http://localhost:9090/");
-        Metrics metrics = new Metrics(limit);
+        boolean netty = "netty-http".equals(client);
+        if (!netty && !"http".equals(client)) {
+            throw new IllegalArgumentException("client must be http or netty-http: " + client);
+        }
 
         Main main = new Main();
         main.addInitialProperty("camel.server.enabled", "true");
@@ -40,19 +46,27 @@ public class SedaSlowHttpApp {
         main.configure().addRoutesBuilder(new RouteBuilder() {
             @Override
             public void configure() {
-                // the same limit for the consumers and for the connections, in both modes
+                // the same limit for the consumers and for the connections, in both modes. netty-http does not keep the
+                // consumer waiting for the response, so there only the connections limit the orders handled at once
                 String consumers = "";
                 String connections = "";
-                if (limit.startsWith("perTask")) {
-                    consumers = "&virtualThreadPerTask=true";
-                    if (!"perTask".equals(limit)) {
-                        consumers += "&concurrentConsumers=" + limit.substring(7);
+                if (!"default".equals(limit)) {
+                    boolean perTask = limit.startsWith("perTask");
+                    String max = perTask ? limit.substring(7) : limit;
+                    if (perTask) {
+                        consumers = "&virtualThreadPerTask=true";
                     }
-                    connections = "?connectionsPerRoute=20000&maxTotalConnections=20000";
-                } else if (!"default".equals(limit)) {
-                    consumers = "&limitConcurrentConsumers=false&concurrentConsumers=" + limit;
-                    connections = "?connectionsPerRoute=" + limit + "&maxTotalConnections=" + limit;
+                    if (max.isEmpty()) {
+                        max = "20000";
+                    } else {
+                        consumers += "&limitConcurrentConsumers=false&concurrentConsumers=" + max;
+                    }
+                    connections = netty
+                            ? "?producerPoolMaxTotal=" + max + "&producerPoolMaxIdle=" + max
+                            : "?connectionsPerRoute=" + max + "&maxTotalConnections=" + max;
                 }
+                SedaEndpoint work = endpoint("seda:work?size=100000" + consumers, SedaEndpoint.class);
+                Metrics metrics = new Metrics(client, limit, work::getCurrentQueueSize);
 
                 onException(Exception.class).handled(true).process(e -> metrics.failed());
 
@@ -64,9 +78,12 @@ public class SedaSlowHttpApp {
                         .setHeader(Exchange.HTTP_RESPONSE_CODE, constant(202))
                         .setBody(constant("accepted"));
 
-                from("seda:work?size=100000" + consumers).routeId("work")
-                        .to(slow + connections)
-                        .process(e -> metrics.done(e.getProperty("sentAt", Long.class)));
+                from(work).routeId("work")
+                        // the thread that takes the order: with netty-http, the response arrives on a thread of Netty
+                        .process(e -> e.setProperty("virtual", Thread.currentThread().isVirtual()))
+                        .to((netty ? "netty-http:" : "") + slow + connections)
+                        .process(e -> metrics.done(e.getProperty("sentAt", Long.class),
+                                e.getProperty("virtual", Boolean.class)));
 
                 from("platform-http:/ready").setBody(constant("ready"));
                 from("platform-http:/measure/start").process(e -> metrics.start()).setBody(constant("started"));

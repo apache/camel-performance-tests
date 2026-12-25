@@ -6,7 +6,7 @@ modes. They need Java 21 or later, Maven, bash and curl.
 ## SEDA to a slow HTTP service
 
 ```
-LoadGenerator --POST /order--> platform-http --> seda --> http --> SlowService
+LoadGenerator --POST /order--> platform-http --> seda --> http or netty-http --> SlowService
 ```
 
 The load generator, the Camel application and the slow service are separate processes, so that only the Camel
@@ -23,14 +23,15 @@ Run it with the defaults (about 30 minutes):
 ./run.sh
 ```
 
-Or with your own settings, for example 1,000, 5,000 and 10,000 messages in flight:
+Or with your own settings, for example limits of 1,000, 5,000 and 10,000 messages in flight:
 
 ```bash
-for rate in 200 1000 2000; do DELAY=5000 RATE=$rate LIMITS=perTask ./run.sh; done
+DELAY=5000 LIMITS="perTask1000 perTask5000 perTask10000" ./run.sh
 ```
 
 | Setting | Default | Description |
 |---|---|---|
+| `CLIENTS` | `http` | The HTTP component that calls the slow service: `http`, `netty-http`, or both (`"http netty-http"`). `http` keeps the thread waiting for the response, `netty-http` does not, so with `netty-http` only the number of connections limits the orders handled at once |
 | `LIMITS` | `10 100 1000` | Orders handled at once: a number (SEDA consumers and HTTP connections), `default` (the defaults of Camel), `perTask` (`virtualThreadPerTask=true` without a limit) or for example `perTask100` (the same with `concurrentConsumers=100`) |
 | `RATE` | 80% of what the limit can handle | Orders per second. Required for `perTask` |
 | `DELAY` | `500` | Delay of the slow service in milliseconds |
@@ -45,5 +46,7 @@ for rate in 200 1000 2000; do DELAY=5000 RATE=$rate LIMITS=perTask ./run.sh; don
 
 With thousands of messages in flight, the limit of open files may have to be raised first (`ulimit -n`).
 
-Each run adds a line of JSON to a file in `results`: throughput, p50 and p99 latency, CPU, heap, RSS, GC and the peak number
-of platform threads.
+Each run adds a line of JSON to a file in `results`: throughput, p50 and p99 latency, CPU, SEDA queue size, heap after GC, RSS,
+GC and the peak number of platform threads. `-1` means not measured, for example when there was no GC. `onVirtualThreads`
+counts the orders that a virtual thread took from the queue. When Camel does not keep up, the SEDA queue keeps growing
+(`endQueue` is close to `maxQueue`), and the latency depends on how long the test runs.

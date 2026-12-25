@@ -20,6 +20,7 @@
 cd "$(dirname "$0")" || exit 1
 
 CAMEL_VERSION=${CAMEL_VERSION:-4.24.0}
+CLIENTS=${CLIENTS:-http}
 LIMITS=${LIMITS:-"10 100 1000"}
 RATE=${RATE:-}
 DELAY=${DELAY:-500}
@@ -56,28 +57,33 @@ rate_of() {
   fi
 }
 
-run() { # round virtual limit
-  local round=$1 virtual=$2 limit=$3 rate opts json
+run() { # round virtual limit client
+  local round=$1 virtual=$2 limit=$3 client=$4 ready= rate opts json
   rate=$(rate_of "$limit")
   opts="-Xms$HEAP -Xmx$HEAP $APP_OPTS"
   [ -n "$CORES" ] && opts="$opts -XX:ActiveProcessorCount=$CORES"
-  [ -n "$JFR" ] && opts="$opts -Djfr=$NAME-$limit-virtual-$virtual-$round.jfr"
+  [ -n "$JFR" ] && opts="$opts -Djfr=$NAME-$client-$limit-virtual-$virtual-$round.jfr"
 
   # shellcheck disable=SC2086
-  "$JAVA" $opts -Dcamel.threads.virtual.enabled="$virtual" -Dlimit="$limit" -Dport="$APP_PORT" \
-    -Dslow="http://localhost:$SLOW_PORT/" -cp "$CP" $PACKAGE.SedaSlowHttpApp > results/app.log 2>&1 &
+  "$JAVA" $opts -Dcamel.threads.virtual.enabled="$virtual" -Dclient="$client" -Dlimit="$limit" \
+    -Dport="$APP_PORT" -Dslow="http://localhost:$SLOW_PORT/" -cp "$CP" $PACKAGE.SedaSlowHttpApp > results/app.log 2>&1 &
   app=$!
   for _ in $(seq 1 120); do
-    curl -sf -m 1 -o /dev/null "localhost:$APP_PORT/ready" && break
+    curl -sf -m 1 -o /dev/null "localhost:$APP_PORT/ready" && ready=1 && break
+    kill -0 $app 2> /dev/null || break
     sleep 0.5
   done
+  if [ -z "$ready" ]; then
+    echo "round $round, $client, limit $limit, virtual $virtual: the Camel application did not start, see results/app.log"
+    exit 1
+  fi
   json=$("$JAVA" -Xmx256m -cp "$CP" $PACKAGE.LoadGenerator "http://localhost:$APP_PORT" "$rate" "$WARMUP" "$MEASURE" \
     2> results/load.log | grep '^{')
   kill $app
   wait $app 2> /dev/null
   app=
   if [ -z "$json" ]; then
-    echo "round $round, limit $limit, virtual $virtual FAILED, see results/app.log and results/load.log"
+    echo "round $round, $client, limit $limit, virtual $virtual FAILED, see results/app.log and results/load.log"
     exit 1
   fi
   echo "{\"round\":$round,\"delay\":$DELAY,\"heap\":\"$HEAP\",\"camel\":\"$CAMEL_VERSION\",${json#\{}" | tee -a "$OUT"
@@ -108,8 +114,10 @@ for round in $(seq 1 "$ROUNDS"); do
   # change the order in every round, so that neither mode always goes first
   if [ $((round % 2)) -eq 1 ]; then modes="false true"; else modes="true false"; fi
   for limit in $LIMITS; do
-    for virtual in $modes; do
-      run "$round" "$virtual" "$limit"
+    for client in $CLIENTS; do
+      for virtual in $modes; do
+        run "$round" "$virtual" "$limit" "$client"
+      done
     done
   done
 done
